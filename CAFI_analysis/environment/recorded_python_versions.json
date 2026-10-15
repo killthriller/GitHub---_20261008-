@@ -1,0 +1,10 @@
+{
+  "captured_at_packaging": "2026-09-27",
+  "provenance": "Current configured training Python runtime; original training log independently recorded Python3.14.3 and NumPy2.4.4, but did not record scikit-learn/joblib versions. Not a lockfile.",
+  "versions": {
+    "python": "3.14.3",
+    "numpy": "2.4.4",
+    "scikit-learn": "1.8.0",
+    "joblib": "1.5.3"
+  }
+}

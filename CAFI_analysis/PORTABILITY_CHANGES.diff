@@ -1,0 +1,440 @@
+--- source/code/01_prepare_data.R
++++ review/code/01_prepare_data.R
+@@ -1,8 +1,8 @@
+ # 五份原清洗脚本副本的独立编排。输入仅为原始 dta，输出仅在本次新目录。
+ suppressPackageStartupMessages(library(dplyr))
+ root <- normalizePath(Sys.getenv("CAFI_REVISION_ROOT", getwd()), mustWork = TRUE)
+-stopifnot(basename(root) == "原代码基础修订版_20260924")
+-Sys.setenv(CAFI_REVISION_ROOT = root, CAFI_ORIGINAL_ROOT = dirname(root))
++stopifnot(file.exists(file.path(root, 'code/data_helpers.R')))
++Sys.setenv(CAFI_REVISION_ROOT = root, CAFI_ORIGINAL_ROOT = Sys.getenv("CAFI_ORIGINAL_ROOT"))
+ source(file.path(root, "code/data_helpers.R"))
+ context <- revision_context()
+ # 重新生成数据前撤销旧冻结信号；所有检查通过后才重新创建。
+--- source/code/data_helpers.R
++++ review/code/data_helpers.R
+@@ -1,8 +1,14 @@
++# Review-only portability adapter: record-level QC manifest is external and mandatory.
++cafi_bmi_qc_path <- function() {
++  f <- Sys.getenv("CAFI_BMI_QC_FILE",unset="")
++  if(!nzchar(f) || !file.exists(f))stop("Set CAFI_BMI_QC_FILE to the restricted record-level QC manifest. It is not distributed with this software.")
++  f
++}
+ # 公共数据函数：为本次原代码副本新写，不加载任何此前修改版。
+ revision_context <- function() {
+   root <- Sys.getenv("CAFI_REVISION_ROOT", unset = getwd())
+   root <- normalizePath(root, mustWork = TRUE)
+-  stopifnot(basename(root) == "原代码基础修订版_20260924")
++  stopifnot(file.exists(file.path(root, 'code/data_helpers.R')))
+   original <- Sys.getenv("CAFI_ORIGINAL_ROOT", unset = dirname(root))
+   original <- normalizePath(original, mustWork = TRUE)
+   for (p in c("data/cohorts", "results/tables/data", "results/figures/data", "verification", "docs", "logs"))
+@@ -115,7 +121,7 @@
+   stopifnot(length(bmi_var) == 1L)
+   data_long$bmi_original_value <- data_long[[bmi_var]]
+   data_long$bmi_nonpositive <- !is.na(data_long[[bmi_var]]) & data_long[[bmi_var]] <= 0
+-  manifest <- read.csv(file.path(context$root, "code/config/BMI_confirmed_errors.csv"), colClasses = "character")
++  manifest <- read.csv(cafi_bmi_qc_path(), colClasses = "character")
+   manifest <- manifest[manifest$cohort == cohort, , drop = FALSE]
+   key <- paste0(as.character(data_long[[id_name]]), "@", data_long$wave)
+   selected <- match(key, paste0(manifest$raw_id, "@", manifest$wave))
+--- source/code/Figure1_Flowchart.py
++++ review/code/Figure1_Flowchart.py
+@@ -8,8 +8,8 @@
+ import os
+ import csv
+ ROOT = Path(os.environ.get('CAFI_REVISION_ROOT', Path(__file__).resolve().parents[1])).resolve()
+-assert ROOT.name == '原代码基础修订版_20260924'
+-assert (ROOT/'verification/original_files_before.csv').is_file()
++assert (ROOT/'code/data_helpers.R').is_file()
++assert (ROOT/'code/data_helpers.R').is_file()
+ os.chdir(ROOT)
+ with (ROOT/'results/tables/baseline_endpoint_counts.csv').open(newline='') as f:
+     COUNTS = {r['cohort']: r for r in csv.DictReader(f)}
+--- source/code/build_baseline_docx.py
++++ review/code/build_baseline_docx.py
+@@ -9,7 +9,7 @@
+ from docx.oxml.ns import qn
+ 
+ root=Path(__file__).resolve().parents[1]
+-assert root.name=='原代码基础修订版_20260924'
++assert (root/'code/data_helpers.R').is_file()
+ document=Document()
+ section=document.sections[0]
+ section.orientation=WD_ORIENT.LANDSCAPE
+--- source/verification/verify_cleaning_sources.R
++++ review/verification/verify_cleaning_sources.R
+@@ -1,10 +1,10 @@
+ # 独立源值复核：重新读原始dta，逐波逐域编码，不调用清洗helper或执行清洗脚本。
+ suppressPackageStartupMessages({library(haven); library(dplyr)})
+ root <- normalizePath(Sys.getenv("CAFI_REVISION_ROOT", getwd()))
+-original <- dirname(root)
++original <- normalizePath(Sys.getenv("CAFI_ORIGINAL_ROOT"),mustWork=TRUE)
+ long <- readRDS(file.path(root, "data/harmonised_long.rds"))
+ dictionary <- readRDS(file.path(root, "data/dictionary.rds"))
+-confirmed_bmi <- read.csv(file.path(root, "code/config/BMI_confirmed_errors.csv"), colClasses = "character")
++confirmed_bmi <- read.csv(Sys.getenv("CAFI_BMI_QC_FILE"), colClasses = "character")
+ files <- c(CHARLS = "Harmonized_CHARLS_D/H_CHARLS_D_Data.dta",
+            HRS = "randhrs1992_2020v2_archive_STATA/randhrs1992_2020v2.dta",
+            SHARE = "Harmonized SHARE/H_SHARE_f2.dta", KLoSA = "H_KLoSA/H_KLoSA_e2.dta",
+--- source/code/helpers/prediction_supplements.R
++++ review/code/helpers/prediction_supplements.R
+@@ -1,7 +1,7 @@
+ # 原预测补充脚本的公共读取与重导出函数；不再执行原主脚本创建混杂环境。
+ cp_supplement_root <- function() {
+   p<-Sys.getenv("CAFI_REVISION_ROOT",unset=getwd());p<-normalizePath(p,mustWork=TRUE)
+-  if(basename(p)!="原代码基础修订版_20260924")stop("请从本次独立修订目录执行")
++  if(!file.exists(file.path(p, 'code/data_helpers.R')))stop("请从本次独立修订目录执行")
+   p
+ }
+ cp_export_sensitivity <- function(root) {
+--- source/code/helpers/paths.R
++++ review/code/helpers/paths.R
+@@ -1,27 +1,13 @@
+-# All revised sections use one explicit output root. Original sources are read-only.
++# Portable review package. The licensed source-data root is read-only.
+ cafi_paths <- function() {
+-  root <- Sys.getenv('CAFI_REVISION_ROOT', unset='')
+-  if (!nzchar(root)) {
+-    args <- commandArgs(FALSE)
+-    f <- sub('^--file=', '', args[grepl('^--file=', args)])
+-    candidates <- c(if(length(f)) dirname(normalizePath(f[1],mustWork=TRUE)) else character(), getwd())
+-    for (candidate in candidates) {
+-      repeat {
+-        if (basename(candidate)=='原代码基础修订版_20260924' &&
+-            file.exists(file.path(candidate,'verification/original_files_before.csv'))) {root<-candidate;break}
+-        parent<-dirname(candidate)
+-        if(identical(parent,candidate))break
+-        candidate<-parent
+-      }
+-      if(nzchar(root))break
+-    }
+-  }
+-  if(!nzchar(root))stop('Set CAFI_REVISION_ROOT to the new revision directory')
+-  root<-normalizePath(root,mustWork=TRUE)
+-  original<-normalizePath(dirname(root),mustWork=TRUE)
+-  stopifnot(basename(root)=='原代码基础修订版_20260924',root!=original,
+-    dir.exists(file.path(root,'source_backup')),
+-    file.exists(file.path(root,'verification/original_files_before.csv')))
++  root <- Sys.getenv('CAFI_REVISION_ROOT',unset=getwd())
++  root <- normalizePath(root,mustWork=TRUE)
++  original <- Sys.getenv('CAFI_ORIGINAL_ROOT',unset='')
++  if(!nzchar(original))stop('Set CAFI_ORIGINAL_ROOT to a separate licensed data directory')
++  original <- normalizePath(original,mustWork=TRUE)
++  stopifnot(file.exists(file.path(root,'code/data_helpers.R')),root!=original)
++  if(startsWith(paste0(root,'/'),paste0(original,'/')) || startsWith(paste0(original,'/'),paste0(root,'/')))
++    stop('Analysis and licensed data directories must be separate, non-nested locations')
+   Sys.setenv(CAFI_REVISION_ROOT=root,CAFI_ORIGINAL_ROOT=original)
+   setwd(root)
+   list(revision=root,original=original)
+@@ -29,12 +15,12 @@
+ cafi_output <- function(relative_path) {
+   stopifnot(length(relative_path)==1L,!is.na(relative_path))
+   if(grepl('^[/~]|^[A-Za-z]:|(^|[/\\\\])\\.\\.([/\\\\]|$)',relative_path))
+-    stop('Output must be a relative path confined to the new revision')
++    stop('Output must be a relative path confined to the analysis root')
+   root<-cafi_paths()$revision
+   destination<-file.path(root,relative_path)
+   dir.create(dirname(destination),recursive=TRUE,showWarnings=FALSE)
+   resolved_parent<-normalizePath(dirname(destination),mustWork=TRUE)
+   if(!startsWith(paste0(resolved_parent,'/'),paste0(root,'/')))
+-    stop('An output symlink points outside the revision')
++    stop('An output symlink points outside the analysis root')
+   destination
+ }
+--- source/code/helpers/assert_final_data.R
++++ review/code/helpers/assert_final_data.R
+@@ -1,5 +1,5 @@
+ cafi_assert_final_data <- function(root=Sys.getenv('CAFI_REVISION_ROOT')) {
+-  stopifnot(basename(normalizePath(root))=='原代码基础修订版_20260924')
++  stopifnot(file.exists(file.path(normalizePath(root), 'code/data_helpers.R')))
+   file<-file.path(root,'verification/DATA_READY.json')
+   if(!file.exists(file))stop('Data are not finalized: DATA_READY.json is missing')
+   ready<-jsonlite::fromJSON(file)
+--- source/code/sections/02_baseline.R
++++ review/code/sections/02_baseline.R
+@@ -2,7 +2,7 @@
+ # Revised in the original order: use designated baseline; preserve missing categories.
+ suppressPackageStartupMessages(library(dplyr))
+ REV<-Sys.getenv('CAFI_REVISION_ROOT')
+-stopifnot(nzchar(REV),basename(normalizePath(REV))=='原代码基础修订版_20260924')
++stopifnot(nzchar(REV),file.exists(file.path(normalizePath(REV), 'code/data_helpers.R')))
+ setwd(REV)
+ source(file.path(REV,'code/helpers/assert_final_data.R'))
+ cafi_assert_final_data(REV)
+@@ -71,9 +71,9 @@
+ cat('Original Table 1 section revised and recalculated.\n')
+ # 同阶段导出原Table 1的Word格式与原Figure 1修订图。
+ artifact_python<-Sys.getenv('CAFI_ARTIFACT_PYTHON',
+- '[PRIVATE_RUNTIME_PATH]')
++ Sys.which('python3'))
+ if(!file.exists(artifact_python))stop('Set CAFI_ARTIFACT_PYTHON to Python with python-docx')
+-plot_python<-Sys.getenv('CAFI_PLOT_PYTHON','[PRIVATE_RUNTIME_PATH]')
++plot_python<-Sys.getenv('CAFI_PLOT_PYTHON',Sys.which('python3'))
+ if(!file.exists(plot_python))stop('Set CAFI_PLOT_PYTHON to Python with matplotlib')
+ for(builder in c('build_baseline_docx.py','Figure1_Flowchart.py')) {
+   python<-if(builder=='build_baseline_docx.py')artifact_python else plot_python
+--- source/code/sections/03_longitudinal.R
++++ review/code/sections/03_longitudinal.R
+@@ -4,7 +4,7 @@
+ # 修订：仅有效活访谈、实际访谈时间、基线年龄、同模型性别对比与 Holm 校正。
+ suppressPackageStartupMessages({library(dplyr); library(tidyr); library(ggplot2); library(lme4); library(lmerTest); library(emmeans)})
+ revision_root <- normalizePath(Sys.getenv('CAFI_REVISION_ROOT', unset = getwd()), mustWork = TRUE)
+-stopifnot(basename(revision_root) == '原代码基础修订版_20260924')
++stopifnot(file.exists(file.path(revision_root, 'code/data_helpers.R')))
+ long_dir <- file.path(revision_root, 'results', 'longitudinal')
+ long_fig <- file.path(long_dir, 'figures')
+ dir.create(long_fig, recursive = TRUE, showWarnings = FALSE)
+--- source/code/sections/04_trajectory.R
++++ review/code/sections/04_trajectory.R
+@@ -3,7 +3,7 @@
+ # 核心改动：前三轮实际活访谈构建暴露，第三轮后第四轮二分类死亡；不虚构死亡时间。
+ suppressPackageStartupMessages({library(dplyr);library(tidyr);library(ggplot2);library(mclust);library(pROC)})
+ revision_root <- normalizePath(Sys.getenv('CAFI_REVISION_ROOT',unset=getwd()),mustWork=TRUE)
+-stopifnot(basename(revision_root)=='原代码基础修订版_20260924')
++stopifnot(file.exists(file.path(revision_root, 'code/data_helpers.R')))
+ traj_dir <- file.path(revision_root,'results','trajectory');traj_fig <- file.path(traj_dir,'figures')
+ dir.create(traj_fig,recursive=TRUE,showWarnings=FALSE)
+ traj_model <- file.path(revision_root,'models','trajectory');dir.create(traj_model,recursive=TRUE,showWarnings=FALSE)
+--- source/code/sections/05_prediction.R
++++ review/code/sections/05_prediction.R
+@@ -3,13 +3,13 @@
+ # 从原四模型代码逐块修订，新增Logistic及四队列留出，不读取此前修改版。
+ prediction_root <- Sys.getenv("CAFI_REVISION_ROOT", unset = getwd())
+ cp_assert_root <- normalizePath(prediction_root,mustWork=TRUE)
+-if (basename(cp_assert_root) != "原代码基础修订版_20260924") stop("预测输出根目录不是本次独立修订目录")
++if (!file.exists(file.path(cp_assert_root, 'code/data_helpers.R'))) stop("预测输出根目录不是本次独立修订目录")
+ source(file.path(prediction_root,"code/helpers/prediction_core.R"),local=TRUE)
+ source(file.path(prediction_root,"code/helpers/prediction_models.R"),local=TRUE)
+ source(file.path(prediction_root,"code/helpers/prediction_figures.R"),local=TRUE)
+ for (p in c("results/prediction","models/prediction","logs","verification","results/figures/prediction")) dir.create(file.path(prediction_root,p),recursive=TRUE,showWarnings=FALSE)
+ Sys.setenv(OMP_NUM_THREADS="2",OPENBLAS_NUM_THREADS="2")
+-if (!nzchar(Sys.getenv("RETICULATE_PYTHON"))) Sys.setenv(RETICULATE_PYTHON="[PRIVATE_RUNTIME_PATH]")
++if (!nzchar(Sys.getenv("RETICULATE_PYTHON"))) Sys.setenv(RETICULATE_PYTHON=Sys.which("python3"))
+ # 数据出现不代表已定稿；须获得独立数据阶段的冻结信号和SHA256匹配。
+ ready_path <- file.path(prediction_root,"verification/DATA_READY.json")
+ cp_assert(file.exists(ready_path),"尚未获得DATA_READY.json定稿信号，预测不得开始")
+--- source/code/sections/06_shap.R
++++ review/code/sections/06_shap.R
+@@ -1,7 +1,7 @@
+ # ==================== 原SHAP章节1882–2130修订 ====================
+ # 保留重要性、蜂群、CAFI依赖、单人瀑布/力图；预先指定CatBoost，避免测试AUC选赢家。
+ shap_root <- Sys.getenv("CAFI_REVISION_ROOT",unset=getwd())
+-if(basename(normalizePath(shap_root,mustWork=TRUE))!="原代码基础修订版_20260924")stop("SHAP输出必须位于本次修订目录")
++if(!file.exists(file.path(normalizePath(shap_root,mustWork=TRUE), 'code/data_helpers.R')))stop("SHAP输出必须位于本次修订目录")
+ source(file.path(shap_root,"code/helpers/prediction_core.R"),local=TRUE)
+ source(file.path(shap_root,"code/helpers/prediction_models.R"),local=TRUE)
+ source(file.path(shap_root,"code/helpers/prediction_figures.R"),local=TRUE)
+--- source/results/四队列轨迹生存分析_20260926/code/01_prepare_survival.R
++++ review/results/四队列轨迹生存分析_20260926/code/01_prepare_survival.R
+@@ -1,7 +1,7 @@
+ # Run from the project root. All writes are confined to this independent extension.
+ options(stringsAsFactors = FALSE)
+-project <- normalizePath(getwd(), mustWork = TRUE)
+-revision <- file.path(project, '原代码基础修订版_20260924')
++project <- normalizePath(Sys.getenv("CAFI_ORIGINAL_ROOT"),mustWork=TRUE)
++revision <- normalizePath(Sys.getenv("CAFI_REVISION_ROOT"),mustWork=TRUE)
+ out <- file.path(revision, 'results', '四队列轨迹生存分析_20260926')
+ stopifnot(dir.exists(out))
+ write_csv <- function(x, folder, name) write.csv(x, file.path(out, folder, name), row.names = FALSE, na = '', fileEncoding = 'UTF-8')
+@@ -44,17 +44,9 @@
+ d$right[dated] <- death_upper[dated] - d$time3[dated]
+ d$source[dated] <- ifelse(month_ok[dated], 'reported_death_month_interval', 'reported_death_year_interval')
+ d$exclusion_reason[dated] <- ''
+-# Assumption-dependent extension ONLY: official Wave-4 fieldwork ended March 2019.
+-# 2019-04-01 is an interval boundary, NOT an individual death/confirmation date.
+-# Source: https://charls.pku.edu.cn/en/data/User2018.pdf, printed p31 (PDF p41).
+-# Harmonization .do lines 2971-72 and 3061 derive wave-4 death from Sample_Infor.died.
+-# Post-fieldwork updates cannot be ruled out; retain primary endpoint/date-complete analyses.
+-charls_broad <- known_dead & d$cohort == 'CHARLS' & !year_ok
+-d$left[charls_broad] <- 0
+-d$right[charls_broad] <- 2019.25 - d$time3[charls_broad]
+-d$source[charls_broad] <- 'CHARLS_wave4_fieldwork_upper_bound_assumption_2019_04_01'
+-d$assumption_bound[charls_broad] <- TRUE
+-d$exclusion_reason[charls_broad] <- ''
++# Review package excludes unverified CHARLS date assumptions and interval-PH pilot.
++# This removal affects optional interval scenarios only; dated KM/Cox and binary OR unchanged.
++charls_broad <- rep(FALSE,nrow(d))
+ d$interval_eligible <- is.finite(d$left) & !is.na(d$right) & d$left >= 0 & d$right > d$left
+ d$conventional_eligible <- d$cohort != 'CHARLS' &
+   (alive_dated | (known_dead & month_ok & is.finite(death_mid) & death_mid > d$time3 + 1e-7))
+@@ -64,7 +56,7 @@
+ d$followup_years <- ifelse(d$conventional_eligible,
+   ifelse(known_dead, death_mid, d$interview_time4) - d$time3, NA_real_)
+ d$event <- ifelse(d$conventional_eligible, as.integer(known_dead), NA_integer_)
+-stopifnot(sum(charls_broad) == 647L, sum(is.na(d$outcome)) == 1531L,
++stopifnot(sum(known_dead & d$cohort == "CHARLS") == 647L, sum(is.na(d$outcome)) == 1531L,
+           all(d$status4[!is.na(d$outcome) & d$outcome == 1] == 5),
+           all(d$followup_years[d$conventional_eligible] > 0),
+           all(is.infinite(d$right[d$interval_eligible & known_alive])))
+--- source/results/四队列轨迹生存分析_20260926/code/03_conventional_and_sensitivity.R
++++ review/results/四队列轨迹生存分析_20260926/code/03_conventional_and_sensitivity.R
+@@ -1,8 +1,8 @@
+ options(stringsAsFactors = FALSE)
+ Sys.setenv(OMP_NUM_THREADS='2', OPENBLAS_NUM_THREADS='2')
+ suppressPackageStartupMessages(library(survival))
+-project <- normalizePath(getwd(),mustWork=TRUE)
+-out <- file.path(project,'原代码基础修订版_20260924/results/四队列轨迹生存分析_20260926')
++project <- normalizePath(Sys.getenv("CAFI_ORIGINAL_ROOT"),mustWork=TRUE)
++out <- file.path(Sys.getenv('CAFI_REVISION_ROOT'),'results/四队列轨迹生存分析_20260926')
+ .libPaths(c(file.path(out,'_rlib'),.libPaths()))
+ write_table <- function(x,name) write.csv(x,file.path(out,'tables',name),row.names=FALSE,na='',fileEncoding='UTF-8')
+ all <- readRDS(file.path(out,'data/landmark_survival_audit.rds'))
+@@ -141,37 +141,7 @@
+ write_table(aggregate(event~period+trajectory,data=sp,FUN=sum),'Cox_period_events.csv')
+ saveRDS(tvmodels,file.path(out,'data/cox_period_specific_models.rds'))
+ 
+-# Traditional Cox/KM under explicitly approximated interval times, supplementary only.
+-ic <- factorize(read.csv(file.path(out,'data/interval_analysis.csv')))
+-ic$event <- as.integer(is.finite(ic$right))
+-scenario_rows <- list(); scenario_km <- list()
+-for(scenario in c('early','midpoint','late')) {
+-  q <- c(early=.25,midpoint=.5,late=.75)[scenario]
+-  # Vary only the broad CHARLS intervals. Other dated intervals use their midpoint.
+-  frac <- ifelse(ic$assumption_bound,q,.5)
+-  ic$followup_years <- ic$left
+-  ic$event <- as.integer(is.finite(ic$right))
+-  died<-ic$event==1L
+-  ic$followup_years[died] <- ic$left[died]+frac[died]*(ic$right[died]-ic$left[died])
+-  stopifnot(all(is.finite(ic$followup_years)),all(ic$followup_years>0))
+-  ic$event <- as.integer(ic$event==1 & ic$followup_years<=2+1e-8)
+-  ic$followup_years <- pmin(ic$followup_years,2)
+-  for(model in c('M1','M2')) {
+-    rhs<-'trajectory + age3 + sex + strata(cohort)'
+-    if(model=='M2')rhs<-paste(rhs,'+ latest_per_01')
+-    fit<-coxph(as.formula(paste('Surv(followup_years,event) ~',rhs)),data=ic,ties='efron')
+-    tab<-extract(fit,model,'Pooled');tab$scenario<-scenario
+-    scenario_rows[[paste(scenario,model)]]<-tab
+-  }
+-  for(g in paste0('G',1:4)) {
+-    z<-ic[ic$cohort=='CHARLS' & ic$trajectory==g,]
+-    fit<-survfit(Surv(followup_years,event)~1,data=z,conf.type='log-log')
+-    scenario_km[[paste(scenario,g)]]<-data.frame(scenario=scenario,trajectory=g,
+-      time=c(0,fit$time),survival=c(1,fit$surv),lower=c(1,fit$lower),upper=c(1,fit$upper))
+-  }
+-}
+-write_table(do.call(rbind,scenario_rows),'scenario_cox_HR.csv')
+-write_table(do.call(rbind,scenario_km),'CHARLS_approximate_KM_curves.csv')
++# Unverified CHARLS date-imputation sensitivity excluded from the review package.
+ 
+ # Prespecified age-shape check; original score and group assignments are unchanged.
+ age_checks<-list()
+--- source/results/四队列轨迹生存分析_20260926/code/04_make_figures.py
++++ review/results/四队列轨迹生存分析_20260926/code/04_make_figures.py
+@@ -299,36 +299,6 @@
+     save_figure(fig, stem)
+ 
+ 
+-def make_interval_forest(model_labels: dict[str, str]) -> None:
+-    cohort = read_table("interval_cohort_HR.csv", {"cohort", "model", "term", "HR",
+-        "CI_low", "CI_high", "n", "interval_deaths", "model_status", "bootstrap_se"})
+-    meta = read_table("interval_meta_HR.csv", {"model", "term", "pooled_HR",
+-        "CI_low", "CI_high", "p_value", "status"})
+-    cohort = cohort.rename(columns={"cohort": "scope", "HR": "estimate", "interval_deaths": "events"})
+-    invalid = (cohort.model_status != "estimated") | ~np.isfinite(cohort.bootstrap_se) | (cohort.bootstrap_se <= 0)
+-    cohort.loc[invalid, ["estimate", "CI_low", "CI_high"]] = np.nan
+-    cohort["p_value"] = np.nan
+-    meta = meta.rename(columns={"pooled_HR": "estimate"})
+-    meta["scope"] = "Pooled"
+-    for model in ("M1", "M2"):
+-        counts = cohort.loc[cohort.model == model].drop_duplicates("scope")
+-        meta.loc[meta.model == model, "n"] = counts.n.sum()
+-        meta.loc[meta.model == model, "events"] = counts.events.sum()
+-    meta.loc[meta.status != "estimated", ["estimate", "CI_low", "CI_high"]] = np.nan
+-    frame = pd.concat([cohort, meta], ignore_index=True)
+-    charls_unavailable = cohort.loc[cohort.scope == "CHARLS", "estimate"].isna().all()
+-    subtitle = ("CHARLS is not identifiable from these intervals; four-cohort meta-analysis is unavailable"
+-        if charls_unavailable else
+-        "Four cohorts · CHARLS death intervals require an unverified timing assumption")
+-    make_forest("interval_cohort_HR + interval_meta_HR", "HR", FOUR,
+-        "Fig04_Interval_PH_four_cohorts_exploratory", model_labels, frame=frame,
+-        custom_title="Exploratory interval-censored proportional-hazards models",
+-        custom_subtitle=subtitle,
+-        custom_footer="G2 is the reference. Cohort CIs: percentile intervals from 200 bootstrap resamples; pooled estimates: REML with Knapp–Hartung inference.\n"
+-            "CHARLS uses an assumed wave-4 fieldwork upper bound, not an individual death-confirmation date. PH assumptions remain unestablished.",
+-        meta_label=True)
+-
+-
+ def make_period_forest(model_labels: dict[str, str]) -> None:
+     df = read_table("Cox_period_specific_HR.csv", {"model", "scope", "term", "period",
+         "estimate", "CI_low", "CI_high", "p_value", "n", "events"})
+@@ -348,26 +318,10 @@
+             "Interpret these as period-specific associations within the selected dated sample, not causal effects.")
+ 
+ 
+-def make_scenario_forest(model_labels: dict[str, str]) -> None:
+-    df = read_table("scenario_cox_HR.csv", {"model", "scope", "term", "scenario",
+-        "estimate", "CI_low", "CI_high", "p_value", "n", "events"})
+-    labels = {"early": "Earlier (25%)", "midpoint": "Midpoint (50%)", "late": "Later (75%)"}
+-    if not set(df.scenario).issubset(labels):
+-        raise ValueError("Unexpected date-imputation scenario")
+-    df = df.copy()
+-    df["scope"] = df.scenario.map(labels)
+-    make_forest("scenario_cox_HR.csv", "HR", tuple(labels.values()),
+-        "Fig06_Approximate_dates_four_cohort_scenarios", model_labels, frame=df,
+-        custom_title="Four-cohort Cox sensitivity to assumed death timing",
+-        custom_subtitle="Exploratory 24-month date-imputation scenarios · these are not observed death times",
+-        custom_footer="CHARLS death dates are placed at 25%, 50% or 75% of their assumed intervals; other death intervals use midpoints.\n"
+-            "G2 is the reference; models stratify by cohort. Whether CHARLS deaths fall within 24 months depends on the assigned dates.")
+-
+-
+ def main() -> None:
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("--time-unit", choices=("years", "months"), default="years")
+-    parser.add_argument("--only", choices=("all", "km", "cox", "or", "interval", "period", "scenario"), default="all")
++    parser.add_argument("--only", choices=("all", "km", "cox", "or", "period"), default="all")
+     parser.add_argument("--model1-label", default="M1: age + sex")
+     parser.add_argument("--model2-label", default="M2: M1 + current CAFI")
+     args = parser.parse_args()
+@@ -379,12 +333,8 @@
+         make_forest("cox_HR.csv", "HR", THREE, "Fig02_Cox_three_cohorts", labels)
+     if args.only in ("all", "or"):
+         make_forest("logistic_OR.csv", "OR", FOUR, "Fig03_Logistic_four_cohorts", labels)
+-    if args.only == "interval":
+-        make_interval_forest(labels)
+     if args.only == "period" or (args.only == "all" and (TABLES / "Cox_period_specific_HR.csv").exists()):
+         make_period_forest(labels)
+-    if args.only == "scenario" or (args.only == "all" and (TABLES / "scenario_cox_HR.csv").exists()):
+-        make_scenario_forest(labels)
+ 
+ 
+ if __name__ == "__main__":
+--- source/results/ELSA_排除状态9_外部验证_20260924/code/run_elsa_status_observed_validation.R
++++ review/results/ELSA_排除状态9_外部验证_20260924/code/run_elsa_status_observed_validation.R
+@@ -3,11 +3,11 @@
+ options(stringsAsFactors = FALSE)
+ Sys.setenv(OMP_NUM_THREADS = "2", OPENBLAS_NUM_THREADS = "2", MKL_NUM_THREADS = "2")
+ if (!nzchar(Sys.getenv("RETICULATE_PYTHON"))) {
+-  Sys.setenv(RETICULATE_PYTHON = "[PRIVATE_RUNTIME_PATH]")
+-}
+-
+-project <- normalizePath(getwd(), mustWork = TRUE)
+-revision <- file.path(project, "原代码基础修订版_20260924")
++  Sys.setenv(RETICULATE_PYTHON = Sys.which("python3"))
++}
++
++project <- normalizePath(Sys.getenv("CAFI_ORIGINAL_ROOT"),mustWork=TRUE)
++revision <- normalizePath(Sys.getenv("CAFI_REVISION_ROOT"),mustWork=TRUE)
+ output <- file.path(revision, "results", "ELSA_排除状态9_外部验证_20260924")
+ stopifnot(dir.exists(revision), dir.exists(output))
+ table_dir <- file.path(output, "tables")
+--- source/results/ELSA_排除状态9_外部验证_20260924/AUC_training_labels_20260924/code/replot_auc_with_training.R
++++ review/results/ELSA_排除状态9_外部验证_20260924/AUC_training_labels_20260924/code/replot_auc_with_training.R
+@@ -3,14 +3,14 @@
+ options(stringsAsFactors = FALSE)
+ Sys.setenv(OMP_NUM_THREADS = "2", OPENBLAS_NUM_THREADS = "2")
+ if (!nzchar(Sys.getenv("RETICULATE_PYTHON"))) {
+-  Sys.setenv(RETICULATE_PYTHON = "[PRIVATE_RUNTIME_PATH]")
++  Sys.setenv(RETICULATE_PYTHON = Sys.which("python3"))
+ }
+ stopifnot(requireNamespace("pROC", quietly = TRUE),
+           requireNamespace("ggplot2", quietly = TRUE),
+           requireNamespace("digest", quietly = TRUE))
+ 
+-project <- normalizePath(getwd(), mustWork = TRUE)
+-revision <- file.path(project, "原代码基础修订版_20260924")
++project <- normalizePath(Sys.getenv("CAFI_ORIGINAL_ROOT"),mustWork=TRUE)
++revision <- normalizePath(Sys.getenv("CAFI_REVISION_ROOT"),mustWork=TRUE)
+ evaluation <- file.path(revision, "results/ELSA_排除状态9_外部验证_20260924")
+ output <- file.path(evaluation, "AUC_training_labels_20260924")
+ stopifnot(dir.exists(revision), dir.exists(evaluation), dir.exists(output))
